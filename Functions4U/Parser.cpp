@@ -83,7 +83,7 @@ bool YmlParser::GetLine() {
 				level += 2;
 			else if (line[pos] == '-') {
 				if (hyphen)
-					throw Exc(t_("Two hyphen in series are not allowed"));
+					throw Exc(F(t_("Two hyphen in series are not allowed (in line %d)"), in->GetLineNumber()));
 				level++;	
 				hyphen = true;	
 			} else
@@ -110,7 +110,7 @@ bool YmlParser::GetLine() {
 					index[id]++;
 				break;
 			} else if (indentation[id] > level)
-				throw Exc(t_("Indentation doesn't match with previous"));
+				throw Exc(F(t_("Indentation doesn't match with previous (in line %d)"), in->GetLineNumber()));
 		}
 		if (id == indentation.size()) {
 			indentation << level;

@@ -1600,6 +1600,18 @@ const char *Ordinal(int num) {
     }
 }
 
+String TrimQuotes(const String& s) {
+    int begin = 0;
+    int end = s.GetCount();
+
+    while (begin < end && s[begin] == '"')
+        ++begin;
+
+    while (end > begin && s[end - 1] == '"')
+        --end;
+
+    return (begin == 0 && end == s.GetCount()) ? s : s.Mid(begin, end - begin);
+}
 
 String FitFileName(const String fileName, int len) {
 	if (fileName.GetCount() <= len)
@@ -2876,24 +2888,6 @@ Image GetRect(const Image& orig, const Rect &r) {
 		}
 	}
 	return ib;
-}
-
-
-double tmGetTimeX() {
-#ifdef __linux__
-	timespec t;
-	if (0 != clock_gettime(CLOCK_REALTIME, &t))
-		return Null;
-	return t.tv_sec + (double)t.tv_nsec/1000000000.;
-#elif defined(_WIN32) || defined(WIN32)
-	LARGE_INTEGER clock;
-	LARGE_INTEGER freq;
-	if(!QueryPerformanceCounter(&clock) || !QueryPerformanceFrequency(&freq))
-	    return Null;
-	return double(clock.QuadPart)/freq.QuadPart;
-#else
-	return double(time(0));		// Low resolution
-#endif
 }
 
 

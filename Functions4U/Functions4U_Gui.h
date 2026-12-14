@@ -9,6 +9,10 @@ namespace Upp {
 
 Image NativePathIconX(const char *path, bool folder, int flags = 0);
 
+int GetDropWidth(const DropChoice &drop);
+int GetDropWidth(const DropList &drop);
+
+
 class CParserPlus : public CParser {
 public:
 	explicit CParserPlus(const char *ptr) : CParser(ptr) {}
@@ -101,9 +105,6 @@ private:
 	virtual void GotFocus() 						  	{OnFocus();}
 	virtual void LostFocus() 						  	{OnLostFocus();}
 };
-
-int GetDropWidth(const DropChoice &drop);
-int GetDropWidth(const DropList &drop);
 	
 }
 

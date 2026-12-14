@@ -13,8 +13,7 @@
 
 namespace Upp {
  
-Image NativePathIconX(const char *path, bool folder, int flags)
-{
+Image NativePathIconX(const char *path, bool folder, int flags) {
 	if (!(flags & BROWSE_LINKS))
 		return NativePathIcon(path, folder);
 	if (!IsSymLink(path))
