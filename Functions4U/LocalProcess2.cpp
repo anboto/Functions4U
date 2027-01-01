@@ -14,6 +14,12 @@ namespace Upp {
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#ifdef __linux__
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <termios.h>
+#include <stdlib.h>
+#endif
 #endif
 
 
@@ -26,7 +32,7 @@ double tmGetTimeX() {
 #elif defined(_WIN32) || defined(WIN32)
 	LARGE_INTEGER clock;
 	LARGE_INTEGER freq;
-	if(!QueryPerformanceCounter(&clock) || !QueryPerformanceFrequency(&freq))
+	if (!QueryPerformanceCounter(&clock) || !QueryPerformanceFrequency(&freq))
 	    return Null;
 	return double(clock.QuadPart)/freq.QuadPart;
 #else
@@ -51,26 +57,27 @@ void LocalProcess2::Init() {
 
 void LocalProcess2::Free() {
 #ifdef PLATFORM_WIN32
-	if(pseudoConsole) {
+	if (pseudoConsole) {
 		using ClosePC = void (WINAPI *)(void *);
 		HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
 		auto closePC = (ClosePC)GetProcAddress(kernel, "ClosePseudoConsole");
-		if(closePC) closePC(pseudoConsole);
+		if (closePC)
+			closePC(pseudoConsole);
 		pseudoConsole = nullptr;
 	}
-	if(hProcess) {
+	if (hProcess) {
 		CloseHandle(hProcess);
 		hProcess = NULL;
 	}
-	if(hOutputRead) {
+	if (hOutputRead) {
 		CloseHandle(hOutputRead);
 		hOutputRead = NULL;
 	}
-	if(hErrorRead) {
+	if (hErrorRead) {
 		CloseHandle(hErrorRead);
 		hErrorRead = NULL;
 	}
-	if(hInputWrite) {
+	if (hInputWrite) {
 		CloseHandle(hInputWrite);
 		hInputWrite = NULL;
 	}
@@ -137,7 +144,7 @@ bool LocalProcess2::DoStart(const char *_command, const Vector<String> *arg, boo
 	DWORD pipeMode = PIPE_NOWAIT;
     SetNamedPipeHandleState(hOutputRead, &pipeMode, NULL, NULL);
 
-	if(spliterr) {
+	if (spliterr) {
 		CreatePipe(&hErrorReadTmp, &hErrorWrite, &sa, 0);
 		DuplicateHandle(hp, hErrorReadTmp, hp, &hErrorRead, 0, FALSE, DUPLICATE_SAME_ACCESS);
 		CloseHandle(hErrorReadTmp);
@@ -156,30 +163,27 @@ bool LocalProcess2::DoStart(const char *_command, const Vector<String> *arg, boo
 	String cmdh;
 	if (arg) {
 		cmdh = command;
-		for(int i = 0; i < arg->GetCount(); i++) {
+		for (int i = 0; i < arg->GetCount(); i++) {
 			cmdh << ' ';
 			String argument = (*arg)[i];
-			if(argument.GetCount() && argument.FindFirstOf(" \t\n\v\"") < 0)
+			if (argument.GetCount() && argument.FindFirstOf(" \t\n\v\"") < 0)
 				cmdh << argument;
 			else {
 				cmdh << '\"';
 				const char *s = argument;
-				for(;;) {
+				for (;;) {
 					int num_backslashes = 0;
-					while(*s == '\\') {
+					while (*s == '\\') {
 						s++;
 						num_backslashes++;
 					}
-					if(*s == '\0') {
+					if (*s == '\0') {
 						cmdh.Cat('\\', 2 * num_backslashes);
 						break;
-					}
-					else
-					if(*s == '\"') {
+					} else if (*s == '\"') {
 						cmdh.Cat('\\', 2 * num_backslashes + 1);
 						cmdh << '\"';
-					}
-					else {
+					} else {
 						cmdh.Cat('\\', num_backslashes);
 						cmdh.Cat(*s);
 					}
@@ -315,7 +319,7 @@ bool LocalProcess2::DoStart(const char *_command, const Vector<String> *arg, boo
 		char *cmd_out = cmd_buf;
 		const char *p = command;
 		while (*p)
-			if((byte)*p <= ' ')
+			if ((byte)*p <= ' ')
 				p++;
 			else {
 				args.Add(cmd_out);
@@ -324,11 +328,11 @@ bool LocalProcess2::DoStart(const char *_command, const Vector<String> *arg, boo
 					if (c == '\\') {
 						if (*++p)
 							*cmd_out++ = *p++;
-					} else if(c == '\"' || c == '\'') {
+					} else if (c == '\"' || c == '\'') {
 						p++;
-						while(*p && *p != c)
-							if(*p == '\\') {
-								if(*++p)
+						while (*p && *p != c)
+							if (*p == '\\') {
+								if (*++p)
 									*cmd_out++ = *p++;
 							} else
 								*cmd_out++ = *p++;
@@ -354,6 +358,66 @@ bool LocalProcess2::DoStart(const char *_command, const Vector<String> *arg, boo
 	memcpy(~arg0, ~app_full, size_t(app_full.GetCount() + 1));
 	args[0] = ~arg0;
 
+#ifdef PLATFORM_POSIX
+	if (terminalMode) {
+		int master = posix_openpt(O_RDWR | O_NOCTTY);
+		if (master < 0) 
+			return false;
+		if (grantpt(master) || unlockpt(master)) {
+			close(master); 
+			return false;
+		}
+		char name[256];
+		if (ptsname_r(master, name, sizeof(name))) {
+			close(master);
+			return false;
+		}
+		int input = dup(master);
+		if (input < 0) {
+			close(master);
+			return false;
+		}
+		pid = fork();
+		if (pid < 0) {
+			close(input);
+			close(master);
+			pid = 0;
+			return false;
+		}
+		if (pid == 0) {
+			close(input); 
+			close(master);
+			if (setsid() < 0)
+				_exit(127);
+			int slave = open(name, O_RDWR);
+			if (slave < 0 || ioctl(slave, TIOCSCTTY, 0) < 0)
+				_exit(127);
+			if (dup2(slave, 0) < 0 || dup2(slave, 1) < 0 || dup2(slave, 2) < 0)
+				_exit(127);
+			if (slave > 2)
+				close(slave);
+			if (cd && chdir(cd))
+				_exit(127);
+			if (envptr) {
+				const char *from = envptr;
+				Vector<const char *> env;
+				while (*from) {
+					env.Add(from);
+					from += strlen(from) + 1;
+				}
+				env.Add(NULL);
+				execve(app_full, args.Begin(), (char *const *)env.Begin());
+			} else 
+				execv(app_full, args.Begin());
+			_exit(127);
+		}
+		wpipe[0] = master;
+		rpipe[1] = input;
+		// dup() shares status flags: keep both descriptors blocking.
+		start = GetSysTime();
+		return true;
+	}
+#endif
 	if (pipe(rpipe) || pipe(wpipe))
 		return false;
 
@@ -415,13 +479,13 @@ bool LocalProcess2::DoStart(const char *_command, const Vector<String> *arg, boo
 	}
 	rpipe[0] = rpipe[1] = wpipe[0] = wpipe[1] = epipe[0] = epipe[1] = -1;
 
-	if(cd)
+	if (cd)
 		(void)!chdir(cd); // that (void)! strange thing is to silence GCC warning
 
 	if (envptr) {
 		const char *from = envptr;
 		Vector<const char *> env;
-		while(*from) {
+		while (*from) {
 			env.Add(from);
 			from += strlen(from) + 1;
 		}
@@ -440,7 +504,7 @@ bool LocalProcess2::DecodeExitCode(int status) {
 	if (WIFEXITED(status)) {
 		exit_code = (byte)WEXITSTATUS(status);
 		return true;
-	} else if(WIFSIGNALED(status) || WIFSTOPPED(status)) {
+	} else if (WIFSIGNALED(status) || WIFSTOPPED(status)) {
 		static const struct {
 			const char *name;
 			int         code;
@@ -463,7 +527,7 @@ SIGDEF(SIGIO) SIGDEF(SIGWINCH)
 		exit_code = (WIFSIGNALED(status) ? 1000 : 2000) + sig;
 		exit_string << "\nProcess " << (WIFSIGNALED(status) ? "terminated" : "stopped") << " on signal " << sig;
 		for (int i = 0; i < __countof(signal_map); i++)
-			if(signal_map[i].code == sig) {
+			if (signal_map[i].code == sig) {
 				exit_string << " (" << signal_map[i].name << ")";
 				break;
 			}
@@ -472,7 +536,7 @@ SIGDEF(SIGIO) SIGDEF(SIGWINCH)
 	}
 	return false;
 }
-#endif//PLATFORM_POSIX
+#endif
 
 #ifdef PLATFORM_WIN32
 static Vector<DWORD> GetChildProcessList(DWORD processId) {
@@ -493,7 +557,7 @@ static Vector<DWORD> GetChildProcessList(DWORD processId) {
 	do {
 		all << proc.th32ProcessID;
 		parents << proc.th32ParentProcessID;
-    } while(Process32Next(hSnap, &proc));
+    } while (Process32Next(hSnap, &proc));
 	
 	CloseHandle(hSnap);
 	
@@ -519,7 +583,7 @@ static Vector<DWORD> GetChildProcessList(DWORD processId) {
 	Vector<DWORD> children = GetChildProcessList(dwProcessId);
 	for (int i = 0; i < children.GetCount(); ++i) {
 		HANDLE hProcess = OpenProcess(PROCESS_TERMINATE, FALSE, children[i]);
-		if(hProcess) {
+		if (hProcess) {
 			TerminateProcess(hProcess, uExitCode);
 			CloseHandle(hProcess);
 		}
@@ -538,7 +602,7 @@ static void GetDirectChildren(pid_t pid, Vector<pid_t>& out) {
 
     for (const String& tok : Split(content, ' ')) {
         String t = TrimBoth(tok);
-        if(!t.IsEmpty())
+        if (!t.IsEmpty())
             out << (pid_t)StrInt(t);
     }
 }
@@ -553,7 +617,7 @@ static void GetDirectChildren(pid_t pid, Vector<pid_t>& out) {
         int count = to_visit.size();
         for (int i = init; i < count; i++) {
             pid_t current = to_visit[i];
-            if(current != processId)
+            if (current != processId)
                 result << current;
             GetDirectChildren(current, to_visit);
         }
@@ -567,31 +631,36 @@ static void GetDirectChildren(pid_t pid, Vector<pid_t>& out) {
 void LocalProcess2::Kill() {
 	std::lock_guard<std::recursive_mutex> lock(processMutex);
 #ifdef PLATFORM_WIN32
-	if(hProcess && IsRunning()) {
+	if (hProcess && IsRunning()) {
 		TerminateChildProcesses(dwProcessId, (DWORD)-1);
 		TerminateProcess(hProcess, (DWORD)-1);
 		exit_code = 255;
 	}
 #endif
 #ifdef PLATFORM_POSIX
-	if(pid > 0 && IsRunning()) {
+	if (pid > 0 && IsRunning()) {
 		Vector<pid_t> children = GetChildProcessList(pid);
-		for(int i = children.GetCount() - 1; i >= 0; --i)
+		for (int i = children.GetCount() - 1; i >= 0; --i)
 			kill(children[i], SIGTERM);
 		kill(pid, SIGTERM);
 		int childstatus = 0;
 		bool reaped = false;
-		for(int i = 0; i < 50; ++i) {
+		for (int i = 0; i < 50; ++i) {
 			pid_t r = waitpid(pid, &childstatus, WNOHANG);
-			if(r == pid || (r < 0 && errno == ECHILD)) { reaped = true; break; }
-			if(r < 0 && errno != EINTR) break;
+			if (r == pid || (r < 0 && errno == ECHILD)) {
+				reaped = true;
+				break;
+			}
+			if (r < 0 && errno != EINTR)
+				break;
 			Sleep(10);
 		}
-		for(int i = children.GetCount() - 1; i >= 0; --i)
+		for (int i = children.GetCount() - 1; i >= 0; --i)
 			kill(children[i], SIGKILL);
-		if(!reaped) {
+		if (!reaped) {
 			kill(pid, SIGKILL);
-			while(waitpid(pid, &childstatus, 0) < 0 && errno == EINTR) {}
+			while (waitpid(pid, &childstatus, 0) < 0 && errno == EINTR)
+				;
 		}
 		exit_code = 255;
 		exit_string = "Child process has been killed.\n";
@@ -614,24 +683,24 @@ bool LocalProcess2::IsRunning() {
 	std::lock_guard<std::recursive_mutex> lock(processMutex);
 #ifdef PLATFORM_WIN32
 	dword exitcode = STILL_ACTIVE;
-	if(!hProcess)
+	if (!hProcess)
 		return false;
-	if(!GetExitCodeProcess(hProcess, &exitcode))
+	if (!GetExitCodeProcess(hProcess, &exitcode))
 		return false;
-	if(exitcode == STILL_ACTIVE)
+	if (exitcode == STILL_ACTIVE)
 		return true;
 	dword n;
-	if(PeekNamedPipe(hOutputRead, NULL, 0, NULL, &n, NULL) && n)
+	if (PeekNamedPipe(hOutputRead, NULL, 0, NULL, &n, NULL) && n)
 		return true;
 	exit_code = (int)exitcode;
 	return false;
 #endif
 #ifdef PLATFORM_POSIX
-	if(!pid || !IsNull(exit_code))
+	if (!pid || !IsNull(exit_code))
 		return false;
 	
 	int status = 0;
-	if(!(waitpid(pid, &status, WNOHANG) == pid && DecodeExitCode(status)))
+	if (!(waitpid(pid, &status, WNOHANG) == pid && DecodeExitCode(status)))
 		return true;
 	
 	return false;
@@ -644,11 +713,10 @@ int  LocalProcess2::GetExitCode() {
 	return IsRunning() ? (int)Null : exit_code;
 #endif
 #ifdef PLATFORM_POSIX
-	if(!IsRunning())
+	if (!IsRunning())
 		return Nvl(exit_code, -1);
 	int status;
-	if(!( waitpid(pid, &status, WNOHANG | WUNTRACED) == pid && 
-	      DecodeExitCode(status) ))
+	if (!( waitpid(pid, &status, WNOHANG | WUNTRACED) == pid && DecodeExitCode(status) ))
 		return -1;
 	
 	return exit_code;
@@ -683,21 +751,23 @@ bool LocalProcess2::Read2(String& reso, String& rese) {
 	char buffer[1024];
 	dword n;
 	int outputBudget = 65536;
-	while(outputBudget > 0 && hOutputRead && PeekNamedPipe(hOutputRead, NULL, 0, NULL, &n, NULL) && n) {
+	while (outputBudget > 0 && hOutputRead && PeekNamedPipe(hOutputRead, NULL, 0, NULL, &n, NULL) && n) {
 		dword count = min(min(n, (dword)sizeof(buffer)), (dword)outputBudget);
-		if(!ReadFile(hOutputRead, buffer, count, &n, NULL) || !n) break;
+		if (!ReadFile(hOutputRead, buffer, count, &n, NULL) || !n)
+			break;
 		reso.Cat(buffer, (int)n);
 		outputBudget -= (int)n;
 	}
 	outputBudget = 65536;
-	while(outputBudget > 0 && hErrorRead && PeekNamedPipe(hErrorRead, NULL, 0, NULL, &n, NULL) && n) {
+	while (outputBudget > 0 && hErrorRead && PeekNamedPipe(hErrorRead, NULL, 0, NULL, &n, NULL) && n) {
 		dword count = min(min(n, (dword)sizeof(buffer)), (dword)outputBudget);
-		if(!ReadFile(hErrorRead, buffer, count, &n, NULL) || !n) break;
+		if (!ReadFile(hErrorRead, buffer, count, &n, NULL) || !n)
+			break;
 		rese.Cat(buffer, (int)n);
 		outputBudget -= (int)n;
 	}
 
-	if(convertcharset && !terminalMode) {
+	if (convertcharset && !terminalMode) {
 		reso = FromOEMCharset(reso);
 		rese = FromOEMCharset(rese);
 	}
@@ -713,29 +783,36 @@ bool LocalProcess2::Read2(String& reso, String& rese) {
 			continue;
 		
 		int outputBudget = 65536;
-		while(outputBudget > 0) {
+		while (outputBudget > 0) {
 			fd_set set;
 			FD_ZERO(&set);
 			FD_SET(pipe[0], &set);
 			timeval tval = { 0, 0 };
 			int sv = select(pipe[0]+1, &set, NULL, NULL, &tval);
-			if(sv <= 0) break;
+			if (sv <= 0)
+				break;
 			char buffer[1024];
 			int done = read(pipe[0], buffer, min((int)sizeof(buffer), outputBudget));
 			
-			if(done > 0) {
+			if (done > 0) {
 				res[wp].Cat(buffer, done);
 				outputBudget -= done;
-			}
-			else if (done == 0) {
+			} else if (done == 0) {
 				close(pipe[0]);
 				pipe[0] = -1;
 				break;
+			} else {
+#ifdef __linux__
+				if (terminalMode && done < 0 && errno == EIO) {
+					close(pipe[0]);
+					pipe[0] = -1;
+				}
+#endif
+				break;
 			}
-			else break;
 		}
 	}
-	if(convertcharset) {
+	if (convertcharset && !terminalMode) {
 		reso << FromSystemCharset(res[0]);
 		rese << FromSystemCharset(res[1]);
 	} else {
@@ -748,7 +825,7 @@ bool LocalProcess2::Read2(String& reso, String& rese) {
 
 void LocalProcess2::Write(String s) {
 	std::lock_guard<std::recursive_mutex> lock(processMutex);
-	if(convertcharset
+	if (convertcharset
 #ifdef PLATFORM_WIN32
 	   && !terminalMode
 #endif
@@ -758,7 +835,7 @@ void LocalProcess2::Write(String s) {
 	if (hInputWrite) {
 		bool ret = true;
 		dword n;
-		for(int wn = 0; ret && wn < s.GetLength(); wn += n) {
+		for (int wn = 0; ret && wn < s.GetLength(); wn += n) {
 			n = 0;
 			ret = WriteFile(hInputWrite, ~s + wn, (DWORD)(s.GetLength() - wn), &n, NULL) && n > 0;
 			String ho = wreso;
@@ -773,7 +850,7 @@ void LocalProcess2::Write(String s) {
 #ifdef PLATFORM_POSIX
 	if (rpipe[1] >= 0) {
 		int ret=1;
-		for(int wn = 0; wn < s.GetLength();) {
+		for (int wn = 0; wn < s.GetLength();) {
 			String ho = wreso;
 			String he = wrese;
 			wreso = wrese = Null;
@@ -781,9 +858,12 @@ void LocalProcess2::Write(String s) {
 			wreso = ho + wreso;
 			wrese = he + wrese;
 			ret = write(rpipe[1], ~s + wn, size_t(s.GetLength() - wn));
-			if(ret > 0) wn += ret;
-			else if(ret < 0 && errno == EINTR) continue;
-			else break;
+			if (ret > 0)
+				wn += ret;
+			else if (ret < 0 && errno == EINTR)
+				continue;
+			else
+				break;
 		}
 	}
 #endif
@@ -792,7 +872,7 @@ void LocalProcess2::Write(String s) {
 void LocalProcess2::CloseRead() {
 	std::lock_guard<std::recursive_mutex> lock(processMutex);
 #ifdef PLATFORM_WIN32
-	if(hOutputRead) {
+	if (hOutputRead) {
 		CloseHandle(hOutputRead);
 		hOutputRead = NULL;
 	}
@@ -808,7 +888,7 @@ void LocalProcess2::CloseRead() {
 void LocalProcess2::CloseWrite() {
 	std::lock_guard<std::recursive_mutex> lock(processMutex);
 #ifdef PLATFORM_WIN32
-	if(hInputWrite) {
+	if (hInputWrite) {
 		CloseHandle(hInputWrite);
 		hInputWrite = NULL;
 	}
@@ -824,16 +904,16 @@ void LocalProcess2::CloseWrite() {
 int LocalProcess2::Finish(String& out) {
 	std::lock_guard<std::recursive_mutex> lock(processMutex);
 	out.Clear();
-	while(IsRunning()) {
+	while (IsRunning()) {
 		String h = Get();
-		if(IsNull(h))
+		if (IsNull(h))
 			Sleep(1); // p.Wait would be much better here!
 		else
 			out.Cat(h);
 	}
-	for(;;) {
+	for (;;) {
 		String h = Get();
-		if(h.IsVoid())
+		if (h.IsVoid())
 			break;
 		out.Cat(h);
 	}
@@ -846,7 +926,7 @@ int LocalProcess2::Finish(String& out) {
 
 void PauseChildThreads(DWORD dwProcessId, bool paused) {
 	HANDLE hThSnap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-	if(hThSnap == INVALID_HANDLE_VALUE)
+	if (hThSnap == INVALID_HANDLE_VALUE)
 		return; 
 		
     THREADENTRY32 thEntry; 
@@ -866,7 +946,7 @@ void PauseChildThreads(DWORD dwProcessId, bool paused) {
            		ResumeThread(hThread);
             CloseHandle(hThread);
         }
-    } while(Thread32Next(hThSnap, &thEntry));
+    } while (Thread32Next(hThSnap, &thEntry));
 
     CloseHandle(hThSnap);
 }
@@ -940,10 +1020,10 @@ bool LocalProcess2::GetMemory(uint64 &total, uint64 &ram, int &paging_s) {
 
 static bool ParseKbField(const String& content, const char *key, int64& out) {
     int pos = content.Find(key);
-    if(pos < 0)
+    if (pos < 0)
         return false;
     pos += (int)strlen(key);
-    while(pos < content.GetLength() && (content[pos] == ' ' || content[pos] == '\t'))
+    while (pos < content.GetLength() && (content[pos] == ' ' || content[pos] == '\t'))
         pos++;
     out = StrInt64(content.Mid(pos));
     return true;
@@ -963,7 +1043,7 @@ static bool GetProcessMemoryUsage(pid_t pid, uint64& total, uint64& ram, uint64&
     } else {
         path = Format("/proc/%d/status", (int)pid);
         content = LoadFile(path);
-        if(content.IsEmpty())
+        if (content.IsEmpty())
             return false;
         ParseKbField(content, "VmRSS:", rss_kb);
     }
@@ -975,7 +1055,7 @@ static bool GetProcessMemoryUsage(pid_t pid, uint64& total, uint64& ram, uint64&
     path = Format("/proc/%d/stat", (int)pid);
     content = LoadFile(path);
     faults = 0;
-    if(content.IsEmpty())
+    if (content.IsEmpty())
         return have_smaps;
 
     int rparen = content.ReverseFind(')');
@@ -995,7 +1075,7 @@ static bool GetProcessMemoryUsage(pid_t pid, uint64& total, uint64& ram, uint64&
 
 bool LocalProcess2::GetMemory(uint64& total, uint64& ram, int& paging_s) {
 	std::lock_guard<std::recursive_mutex> lock(processMutex);
-    if(!IsRunning())
+    if (!IsRunning())
         return false;
 
     total = ram = 0;
@@ -1034,7 +1114,7 @@ static bool SignalProcessTree(pid_t pid, int sig) {
     to_visit << pid;
 
     int init = 0;
-    while(init < to_visit.size()) {
+    while (init < to_visit.size()) {
         int count = to_visit.size();
         for (int i = init; i < count; i++) {
             Vector<pid_t> kids;

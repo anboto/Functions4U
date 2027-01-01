@@ -28,7 +28,7 @@ file
 	ScanFiles.cpp,
 	FileArray.cpp,
 	EvalExpr.h,
-	Parser.cpp,
+	YmlParser.cpp,
 	Functions4U_Gui.cpp,
 	Functions4U_Gui.h,
 	LocalProcess2.cpp,

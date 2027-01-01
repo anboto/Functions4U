@@ -35,10 +35,10 @@ private:
 	bool         DecodeExitCode(int code);
 #endif
 	bool         convertcharset;
+	bool         terminalMode = false;
 	
 #ifdef PLATFORM_WIN32
 	HANDLE       hProcess;
-	bool         terminalMode = false;
 	void        *pseudoConsole = nullptr;
 	DWORD		 dwProcessId;
 	HANDLE       hOutputRead;
@@ -62,11 +62,9 @@ private:
 	bool DoStart(const char *cmdline, const Vector<String> *arg, bool spliterr, const char *envptr = NULL, const char *dir = NULL);
 
 public:
-	// Set before Start/Start2. Windows 10 1809+ only; ignored on POSIX.
+	// Set before Start/Start2. Windows: ConPTY; Linux: PTY.
 	void SetTerminalMode(bool enable) { std::lock_guard<std::recursive_mutex> lock(processMutex);
-#ifdef PLATFORM_WIN32
 		terminalMode = enable;
-#endif
 	}
 	bool Start(const char *cmdline, const char *envptr = NULL, const char *dir = NULL)  { return DoStart(cmdline, NULL, false, envptr, dir); }
 	bool Start2(const char *cmdline, const char *envptr = NULL, const char *dir = NULL) { return DoStart(cmdline, NULL, true, envptr, dir); }

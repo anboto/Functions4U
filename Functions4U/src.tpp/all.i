@@ -2,6 +2,10 @@ TOPIC("Dl_en-us")
 #include "Dl_en-us.tppi"
 END_TOPIC
 
+TOPIC("EvalExpr_en-us")
+#include "EvalExpr_en-us.tppi"
+END_TOPIC
+
 TOPIC("Functions4U_en-us")
 #include "Functions4U_en-us.tppi"
 END_TOPIC

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2021 - 2025, the Anboto author and contributors
+// Copyright 2021 - 2026, the Anboto author and contributors
 #include <Core/Core.h>
 
 
@@ -8,37 +8,118 @@ using namespace Upp;
 #include "Spreadsheet.h"
 #include <Functions4U/EvalExpr.h>
 
-void EvalExprDemo() {
-	Index<String> variables;
-	Vector<double> values;
 
-	variables << "ptfmHeave" << "l10np0FX";
-	values 	  << 100. 	 	 << 200.;
+#define Verify(x, msg) ((x) ? (void)0 : ::Upp::AssertFailed(__FILE__, __LINE__, msg))
+
+static bool Near(double a, double b) {
+	return !IsNull(a) && std::abs(a - b) <= 1e-9*max(1., std::abs(b));
+}
+
+static void Expression(const char *text, double expected) {
+	try {
+		EvalExpr e;
+		e.Compile(text);
+		double val = e.Eval();
+		Verify(Near(val, expected), Format("%s = %f, expected %f", text, val, expected));
+	} catch(Exc err) {
+		Verify(false, String(text) + ": " + err);
+	}
+}
+
+static void Throws(Event<> fun, const String &what) {
+	try {
+		fun();
+		Verify(false, what + " should throw, but has been accepted");
+	} catch(Exc) {
+		Verify(true, what);
+	}
+}
+
+static void TestExpressions() {
+	Expression("2+3*4",      14);
+	Expression("(2+3)*4",    20);
+	Expression("[2+3]*{4}",  20);
+	Expression("10-3-2",      5);		// Left associative
+	Expression("100/5/2",    10);
+	Expression("2^3^2",     512);		// Right associative
+	Expression("-2^2",       -4);
+	Expression("2^-1",      0.5);
+	Expression("+3 - -2",     5);
+	Expression("1.5e2",     150);
+	Expression("2*pi",   2*M_PI);
+	Expression("abs(-2)*sqrt(9)", 6);
+}
+
+static void TestErrors() {
+	EvalExpr e;
+	for(const char *text : {"", "1+", "2 3", "2)", "(2", "zz+1", "foo(1)", "pow(1)", "pi=3", "a=b=2"})
+		Throws([&] {e.Compile(text);}, Format("Compile('%s')", text));
+	Verify(e.GetCode().IsEmpty(), "Failed lines are not stored");
+	Verify(IsNull(e.Eval()), "No code gives Null");
 	
-    EvalExprX exp;
-    exp.WhenGetVariableId = [&](const char *name) 		{return variables.Find(name);};
-    exp.WhenGetVariableValue = [&](int id) 				{return values[id];};
-    exp.WhenDeclareVariable = [&](const char *name) 	{values << Null;	return variables.FindAdd(name);};
-    exp.WhenSetVariableValue = [&](int id, double val) 	{values[id] = val;};
-    
-    Vector<Tuple<String, double>> expressions;
-    expressions << MakeTuple("3+1+2-6", 0) 
-    			<< MakeTuple("3+1+sqrt(ptfmHeave^2)-12/3-100", 0)
-    			<< MakeTuple("myvar = sqrt(1)+2+1-pi*1.1+mult((ptfmHeave*2)/100, l10np0FX/100)-12/3 + 1.1*pi-4", 0)
-    			<< MakeTuple("sqrt(myvar)", 0) 
-    			<< MakeTuple("-myvar+4", 4)
-    			<< MakeTuple("1200/10/100 - 1.2", 0)
-    			<< MakeTuple("1.2 - 1200/10/100", 0);
-    
-    for (Tuple<String, double> &val : expressions) {
-        PostFixOperation op = exp.Get(val.Get<0>());
-        Cout() << "Expression: '" << val.Get<0>() << "' ";
-        Cout() << op.ToString();
-        double res = exp.Eval(op);            
-        VERIFY(res == val.Get<1>());
-		UppLog() << ':' << res;
-        UppLog() << '\n';
-    }
+	for(const char *text : {"1/0", "sqrt(-1)", "10^1000"}) {
+		e.ClearCode();
+		e.Compile(text);
+		Throws([&] {e.Eval();}, Format("Eval() of '%s'", text));
+	}
+}
+
+static void TestVariables() {
+	EvalExpr e;
+	int a = e.SetVariable("a", 2);
+	Verify(e.SetVariable("a", 3) == a,		"The id does not change");
+	e.Compile("b = a*10");
+	Verify(IsNull(e.GetVariable("b")),		"Compile() does not evaluate");
+	Verify(Near(e.Eval(), 30),				"b = a*10");
+	Verify(Near(e.GetVariable("b"), 30),	"b is stored");
+	e.SetVariable(a, 5);
+	Verify(Near(e.Eval(), 50),				"Set by id");
+	
+	e.DeleteVariables();
+	Verify(IsNull(e.GetVariable("b")),		"Delete all");
+	
+	Verify(IsNull(e.GetVariable("none")),	"Unknown variable is Null");
+	Throws([&] {e.SetVariable("pi", 0);},	"Writing a constant");
+}
+
+static void TestConstantsAndFunctions() {
+	EvalExpr e;
+	e.SetConstant("k", 2);
+	Verify(Near(e.GetConstant("k"), 2),		"Get constant");
+	Verify(IsNull(e.GetConstant("none")),	"Unknown constant is Null");
+	e.Compile("k*10");
+	e.SetConstant("k", 3);
+	Verify(Near(e.Eval(), 20),				"Constants are fixed when compiling");
+	e.SetVariable("v", 1);
+	Throws([&] {e.SetConstant("v", 1);},	"A variable cannot become a constant");
+	
+	e.AddFunction("twice", [](double x) {return 2*x;});
+	e.AddFunction("hypot", [](double x, double y) {return std::sqrt(x*x + y*y);});
+	e.ClearCode();
+	e.Compile("twice(hypot(3, 4))");
+	Verify(Near(e.Eval(), 10),				"User functions");
+	e.AddFunction("twice", [](double x) {return 3*x;});
+	Verify(Near(e.Eval(), 15),				"Redefined function");
+}
+
+static void TestCode() {
+	EvalExpr e;
+	for(const char *text : {"a = 1", "b = 2", "c = a + b"})
+		e.Compile(text);
+	Verify(Near(e.Eval(), 3),				"Lines run in order");
+	Verify(e.GetCode().GetCount() == 3 && e.GetCode()[2] == "c = a + b", "Stored code");
+	Throws([&] {e.Compile("d = zz");},		"Wrong line");
+	Verify(e.GetCode().GetCount() == 3 && Near(e.Eval(), 3), "Code is unchanged after an error");
+	e.ClearCode();
+	Verify(e.GetCode().IsEmpty() && Near(e.GetVariable("c"), 3), "ClearCode() keeps variables");
+}
+
+void EvalExprDemo() {
+	TestExpressions();
+	TestErrors();
+	TestVariables();
+	TestConstantsAndFunctions();
+	TestCode();
 }
 
 void SpreadsheetDemo(Spreadsheet &spreadsheet) {
